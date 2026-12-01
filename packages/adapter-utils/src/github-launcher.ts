@@ -50,6 +50,20 @@ function connectorRepositoryTool(args) {
   if (program !== 'gh' || args[0] !== 'repo' || args.includes('--help') || args.includes('-h')) return null;
   return connectorRepositoryTools.get(args[1]) || null;
 }
+// Git reads -c and --config-env after GIT_CONFIG_*, so naming safe.bareRepository there
+// would undo the setting below. The whole argv is checked, so an unlisted option cannot hide
+// the override; a subcommand argument that looks like one is refused too.
+if (program === 'git') {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const config = args[i].startsWith('--config-env=') ? args[i].slice(13)
+      : ['-c', '--config-env'].includes(args[i - 1]) ? args[i] : '';
+    if (/^\s*safe\.barerepository\s*(=|$)/i.test(config)) {
+      process.stderr.write('Paperclip: git -c safe.bareRepository is refused; name a bare repository with --git-dir instead.\n');
+      process.exit(2);
+    }
+  }
+}
 async function main() {
   let env = { ...process.env };
 ${options.brokerFile ? String.raw`
@@ -141,13 +155,24 @@ ${options.brokerFile ? String.raw`
       }
       connected = result.status === 'available';
       if (result.status === 'available' && configReady) {
+        // A malformed count would make Git skip entries or refuse to start, so the
+        // broker's Git config is then dropped whole and the launcher's own stays.
+        const brokerConfig = /^\d{1,4}$/.test((result.env || {}).GIT_CONFIG_COUNT);
         for (const [key, value] of Object.entries(result.env || {})) {
+          if (!brokerConfig && key.startsWith('GIT_CONFIG_')) continue;
           if (/^(GH_TOKEN|GITHUB_TOKEN|PAPERCLIP_GIT_TOKEN|GIT_TERMINAL_PROMPT|GIT_AUTHOR_(NAME|EMAIL)|GIT_COMMITTER_(NAME|EMAIL)|GIT_CONFIG_COUNT|GIT_CONFIG_(KEY|VALUE)_\d+)$/.test(key) && typeof value === 'string') env[key] = value;
         }
       }
       }
     } else if (askBroker) { diagnostic('capability_missing'); }
     } catch { diagnostic('broker_transport_unavailable'); }
+    // Use a bare repository only when named (--git-dir, GIT_DIR): one planted in a
+    // checkout, e.g. by an extracted archive, must not run its config or hooks when
+    // gh or npm runs Git there. Appended after the broker's entries so none replaces it.
+    const index = Number(env.GIT_CONFIG_COUNT);
+    env['GIT_CONFIG_KEY_' + index] = 'safe.bareRepository';
+    env['GIT_CONFIG_VALUE_' + index] = 'explicit';
+    env.GIT_CONFIG_COUNT = String(index + 1);
   }
   const connectorTool = connected ? connectorRepositoryTool(process.argv.slice(2)) : null;
   if (connectorTool) {

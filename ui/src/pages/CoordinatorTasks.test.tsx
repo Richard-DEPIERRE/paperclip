@@ -15,12 +15,12 @@ import type { ComponentProps } from "react";
 import type { TaskListSort } from "@/lib/task-list";
 import { taskListViews, taskListViewStorageKey, type TaskListView } from "@/lib/task-list-views";
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), attention: vi.fn(), breadcrumbs: vi.fn(), liveRuns: vi.fn(), localTrusted: false, realFilters: false, labels: [] as { id: string; name: string; color: string }[], identity: { userId: "person" as string | null, settled: true } }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), attention: vi.fn(), breadcrumbs: vi.fn(), liveRuns: vi.fn(), localTrusted: false, realFilters: false, labels: [] as { id: string; name: string; color: string }[], projects: [] as { id: string; name: string; color: string | null }[], identity: { userId: "person" as string | null, settled: true } }));
 vi.mock("@/api/heartbeats", () => ({ heartbeatsApi: { liveRunsForCompany: mocks.liveRuns } }));
 vi.mock("@/api/issues", () => ({ issuesApi: { list: mocks.list, listCompact: mocks.list, get: mocks.get, listLabels: async () => mocks.labels, update: vi.fn() } }));
 vi.mock("@/api/attention", () => ({ attentionApi: { taskIndex: mocks.attention } }));
 vi.mock("@/api/agents", () => ({ agentsApi: { list: async () => [] } }));
-vi.mock("@/api/projects", () => ({ projectsApi: { list: async () => [] } }));
+vi.mock("@/api/projects", () => ({ projectsApi: { list: async () => mocks.projects } }));
 vi.mock("@/api/access", () => ({ accessApi: { listUserDirectory: async () => ({ users: [] }) } }));
 vi.mock("@/api/companies-query", () => ({ useAccountIdentity: () => mocks.identity }));
 vi.mock("@/hooks/useCoordinatorWorkspaceEnabled", () => ({ useCoordinatorWorkspaceEnabled: () => ({ enabled: true, userId: mocks.identity.userId ?? (mocks.localTrusted ? "local-board" : null), loaded: mocks.identity.settled }) }));
@@ -40,6 +40,7 @@ vi.mock("@/components/TaskListToolbar", () => ({ TaskListToolbar: ({ filters, vi
   <button onClick={() => filters.onChange({ statuses: ["in_progress"] })}>In progress only</button>
   <button onClick={() => filters.onChange({ assignees: [], statuses: [] })}>Clear assignee and status</button>
   <button onClick={() => filters.onChange({ assignees: ["first", "second"], statuses: ["todo"] })}>Change assignee and status</button>
+  <button onClick={() => filters.onChange({ projects: ["project-alpha"] })}>Alpha project only</button>
   <button onClick={() => onLayoutChange("board")}>Board view</button>
   <button onClick={() => onLayoutChange("list")}>List view</button>
 </> }));
@@ -54,7 +55,7 @@ describe("Coordinator tasks using the proposed table", () => {
   const pending = createIssue({ id: "pending", companyId: "company", status: "todo", parentId: null, title: "Needs a channel answer" });
   beforeEach(() => {
     vi.clearAllMocks(); localStorage.clear();
-    mocks.realFilters = false; mocks.labels = [];
+    mocks.realFilters = false; mocks.labels = []; mocks.projects = [];
     mocks.identity = { userId: "person", settled: true };
     mocks.localTrusted = false;
     mocks.liveRuns.mockResolvedValue([]);
@@ -205,6 +206,22 @@ describe("Coordinator tasks using the proposed table", () => {
     expect(host.querySelector("output")?.textContent).toContain(`sortField=${order}`);
     flushSync(() => [...host.querySelectorAll("button")].find(button => button.textContent === "List view")!.click());
     await vi.waitFor(() => expect(host.textContent).toContain(older.title));
+  });
+
+  it("shows each board card's project chip unless the board is filtered to one project", async () => {
+    mocks.projects = [{ id: "project-alpha", name: "Alpha", color: "#2563eb" }, { id: "project-beta", name: "Beta", color: null }];
+    mocks.list.mockResolvedValue([
+      createIssue({ id: "alpha-task", companyId: "company", parentId: null, projectId: "project-alpha", title: "Alpha task" }),
+      createIssue({ id: "beta-task", companyId: "company", parentId: null, projectId: "project-beta", title: "Beta task" }),
+    ]);
+    await mount("/issues");
+    flushSync(() => [...host.querySelectorAll("button")].find(button => button.textContent === "Board view")!.click());
+    await vi.waitFor(() => expect(host.textContent).toContain("Project: Alpha"));
+    expect(host.textContent).toContain("Project: Beta");
+    flushSync(() => [...host.querySelectorAll("button")].find(button => button.textContent === "Alpha project only")!.click());
+    await vi.waitFor(() => expect(host.textContent).not.toContain("Beta task"));
+    expect(host.textContent).toContain("Alpha task");
+    expect(host.textContent).not.toContain("Project: Alpha");
   });
 
   it("requests dependency edges for shared workflow links", async () => {

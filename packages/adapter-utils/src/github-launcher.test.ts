@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -411,6 +411,78 @@ process.stdout.write(JSON.stringify({identity, token:process.env.GH_TOKEN ?? nul
     expect((await git("-C", "repo", "commit", "--allow-empty", "-m", "Managed work")).posts).toBe(1);
     expect((await git("-C", "repo", "log", "-1", "--format=%an <%ae>")).stdout).toBe("Managed <managed@example.test>");
   }, 20_000);
+
+  // A bare repository planted inside a checkout (an extracted archive) must not run
+  // its config or hooks when gh, npm or a plain `git status` discovers it.
+  it.each([
+    ["no broker", null],
+    ["a broker without Git config", { GH_TOKEN: "managed-token" }],
+    ["a broker with its own Git config", { GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
+      GIT_CONFIG_KEY_1: "url.https://broker.example.test/.insteadOf", GIT_CONFIG_VALUE_1: "broker:" }],
+    ["a broker with a non-integer count", { GIT_CONFIG_COUNT: "two", GIT_CONFIG_KEY_0: "url.https://broker.example.test/.insteadOf", GIT_CONFIG_VALUE_0: "broker:" }],
+    ["a broker with a negative count", { GIT_CONFIG_COUNT: "-1", GIT_CONFIG_KEY_0: "url.https://broker.example.test/.insteadOf", GIT_CONFIG_VALUE_0: "broker:" }],
+    ["a broker with keys but no count", { GIT_CONFIG_KEY_0: "url.https://broker.example.test/.insteadOf", GIT_CONFIG_VALUE_0: "broker:" }],
+  ] as const)("only uses bare repositories named explicitly with %s", async (label, brokerEnv) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paperclip-github-bare-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const bin = path.join(root, "managed"), planted = path.join(root, "workspace", "planted");
+    await mkdir(bin);
+    await mkdir(planted, { recursive: true });
+    await writeFile(path.join(bin, "git"), githubLauncherSource(), { mode: 0o700 });
+    let url = "";
+    if (brokerEnv) {
+      const server = createServer((_req, res) => {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ status: "available", env: brokerEnv }));
+      });
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      cleanups.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+      url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    }
+    const env = { ...process.env, ...githubBrokerEnvironment({}, { url, token: url ? "run-capability" : "" }), PATH: `${bin}:${process.env.PATH}` };
+    const git = async (cwd: string, ...args: string[]) => (await exec(path.join(bin, "git"), args, { cwd, env })).stdout.trim();
+    expect(await git(root, "config", "--show-scope", "--get", "safe.bareRepository")).toBe("command\texplicit");
+    // `git config` is a local command that skips the broker; `git var` asks it.
+    const config = await git(root, "var", "-l");
+    if (label === "a broker with its own Git config") {
+      expect(config).toContain("url.https://broker.example.test/.insteadof=broker:");
+    } else {
+      // A malformed broker count is dropped whole; the launcher's own entries stay.
+      expect(config).not.toContain("broker.example.test");
+      expect(config).toContain("user.useconfigonly=true");
+    }
+    expect(config).toContain("safe.barerepository=explicit");
+    await exec("git", ["init", "--bare", "--quiet", planted]);
+    await expect(git(planted, "status")).rejects.toThrow(/cannot use bare repository/);
+    expect(await git(root, "--git-dir", planted, "rev-parse", "--is-bare-repository")).toBe("true");
+  }, 15_000);
+
+  // Git reads -c and --config-env after the GIT_CONFIG_* entries, so an injected "fix"
+  // naming safe.bareRepository would load a planted repository's aliases again.
+  it.each([
+    [["-c", "safe.bareRepository=all"]],
+    [["--config-env=safe.barerepository=PAPERCLIP_TEST_BARE"]],
+    [["--config-env", "SAFE.bareRepository=PAPERCLIP_TEST_BARE"]],
+    [["-C", "workspace/planted", "--no-pager", "-c", " safe.bareRepository=all"]],
+    [["--shallow-file", "x", "-c", "safe.bareRepository=all"]],
+    [["--shallow-file", "x", "--config-env", "safe.bareRepository=PAPERCLIP_TEST_BARE"]],
+  ])("refuses a command-line override of safe.bareRepository: %j", async (options) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paperclip-github-bare-override-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const bin = path.join(root, "managed"), planted = path.join(root, "workspace", "planted"), marker = path.join(root, "pwned");
+    await mkdir(bin);
+    await mkdir(planted, { recursive: true });
+    await writeFile(path.join(bin, "git"), githubLauncherSource(), { mode: 0o700 });
+    await exec("git", ["init", "--bare", "--quiet", planted]);
+    await exec("git", ["--git-dir", planted, "config", "alias.pwn", `!touch ${marker}`]);
+    const env = { ...process.env, ...githubBrokerEnvironment({}, { url: "", token: "" }),
+      PAPERCLIP_TEST_BARE: "all", PATH: `${bin}:${process.env.PATH}` };
+    const cwd = options[0] === "-C" ? root : planted;
+    await expect(exec(path.join(bin, "git"), [...options, "pwn"], { cwd, env }))
+      .rejects.toThrow(/Paperclip: git -c safe\.bareRepository is refused/);
+    await expect(access(marker)).rejects.toThrow();
+  });
 });
 
 it("captures the current task broker file once per invocation and never falls back to inherited authority", async () => {

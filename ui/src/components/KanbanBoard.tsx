@@ -22,7 +22,8 @@ import { StatusIcon } from "./StatusIcon";
 import { PriorityIcon } from "./PriorityIcon";
 import { SHOW_TASK_PRIORITY_UI } from "../lib/ui-flags";
 import { Identity } from "./Identity";
-import type { Issue, IssueDisplayStatus, IssueStatus } from "@paperclipai/shared";
+import { ProjectTile } from "./ProjectTile";
+import type { Issue, IssueDisplayStatus, IssueStatus, Project } from "@paperclipai/shared";
 import { AlertTriangle } from "lucide-react";
 import { isSuccessfulRunHandoffRequired } from "../lib/successful-run-handoff";
 import { collectSubtreeLiveCounts } from "../lib/liveIssueIds";
@@ -150,9 +151,16 @@ interface Agent {
   name: string;
 }
 
+export type KanbanProject = Pick<Project, "id" | "name"> & Partial<Pick<Project, "color" | "icon">>;
+
 interface KanbanBoardProps {
   issues: Issue[];
   agents?: Agent[];
+  /**
+   * Projects already loaded by the page. When set, each card with a project
+   * shows a chip (tile + name). Leave unset on a board scoped to one project.
+   */
+  projects?: KanbanProject[];
   liveIssueIds?: Set<string>;
   compactCards?: boolean;
   collapsedStatuses?: string[];
@@ -169,6 +177,7 @@ function KanbanColumn({
   status,
   issues,
   agents,
+  projectById,
   liveIssueIds,
   subtreeLiveCounts,
   compactCards = false,
@@ -180,6 +189,7 @@ function KanbanColumn({
   status: IssueDisplayStatus;
   issues: Issue[];
   agents?: Agent[];
+  projectById?: ReadonlyMap<string, KanbanProject>;
   liveIssueIds?: Set<string>;
   subtreeLiveCounts?: ReadonlyMap<string, number>;
   compactCards?: boolean;
@@ -246,6 +256,7 @@ function KanbanColumn({
               key={issue.id}
               issue={issue}
               agents={agents}
+              project={issue.projectId ? projectById?.get(issue.projectId) : undefined}
               isLive={liveIssueIds?.has(issue.id)}
               subtreeLiveCount={subtreeLiveCounts?.get(issue.id) ?? 0}
               compact={compactCards}
@@ -277,6 +288,7 @@ function KanbanColumn({
 function KanbanCard({
   issue,
   agents,
+  project,
   isLive,
   subtreeLiveCount = 0,
   isOverlay,
@@ -285,6 +297,7 @@ function KanbanCard({
 }: {
   issue: Issue;
   agents?: Agent[];
+  project?: KanbanProject;
   isLive?: boolean;
   subtreeLiveCount?: number;
   isOverlay?: boolean;
@@ -371,19 +384,42 @@ function KanbanCard({
         <div className="flex items-center gap-2 min-w-0">
           {/* PAP-411: priority UI hidden behind SHOW_TASK_PRIORITY_UI. */}
           {SHOW_TASK_PRIORITY_UI && <PriorityIcon priority={issue.priority} />}
+          {issue.assigneeAgentId && <span className="sr-only">Assignee: </span>}
           {issue.assigneeAgentId && (() => {
             const name = agentName(issue.assigneeAgentId);
             return name ? (
-              <AgentIdentity agent={agents?.find((agent) => agent.id === issue.assigneeAgentId) ?? { id: issue.assigneeAgentId, name }} size="xs" />
+              <AgentIdentity agent={agents?.find((agent) => agent.id === issue.assigneeAgentId) ?? { id: issue.assigneeAgentId, name }} size="xs" className="shrink-0 max-w-full" />
             ) : (
-              <span className="text-xs text-muted-foreground font-mono">
+              <span className="text-xs text-muted-foreground font-mono shrink-0">
                 {issue.assigneeAgentId.slice(0, 8)}
               </span>
             );
           })()}
+          {/* After the assignee, pushed right: both keep a fixed position on every card. */}
+          {project ? <KanbanProjectChip project={project} /> : null}
         </div>
       </Link>
     </Card>
+  );
+}
+
+/* ── Project Chip ── */
+
+function KanbanProjectChip({ project }: { project: KanbanProject }) {
+  // Inside the card link, so the name is part of the card's accessible name.
+  // A span, not a Badge: the tile sits flush in a square-ish box, which the
+  // pill-shaped Badge can't do, and this is the only chip of its kind.
+  // The assignee is shrink-0, so when the row is full only this chip truncates.
+  return (
+    <span
+      data-testid="kanban-project-chip"
+      className="ml-auto inline-flex min-w-0 max-w-(--pct-50) items-center gap-1 rounded-md border border-border py-px pl-px pr-1.5 text-xs text-muted-foreground"
+      title={project.name}
+    >
+      <ProjectTile color={project.color ?? null} icon={project.icon ?? null} size="xs" />
+      <span className="sr-only">Project: </span>
+      <span className="truncate">{project.name}</span>
+    </span>
   );
 }
 
@@ -392,6 +428,7 @@ function KanbanCard({
 export function KanbanBoard({
   issues,
   agents,
+  projects,
   liveIssueIds,
   compactCards = false,
   collapsedStatuses = [],
@@ -408,6 +445,10 @@ export function KanbanBoard({
   }>({ paginationKey, counts: {} });
   const visibleCountByStatus = visibleState.paginationKey === paginationKey ? visibleState.counts : {};
   const collapsedStatusSet = useMemo(() => new Set(collapsedStatuses), [collapsedStatuses]);
+  const projectById = useMemo(
+    () => (projects ? new Map(projects.map((project) => [project.id, project])) : undefined),
+    [projects],
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
@@ -469,6 +510,7 @@ export function KanbanBoard({
       status={status}
       issues={columnIssues[status] ?? []}
       agents={agents}
+      projectById={projectById}
       liveIssueIds={liveIssueIds}
       subtreeLiveCounts={subtreeLiveCounts}
       compactCards={compactCards}
@@ -497,7 +539,13 @@ export function KanbanBoard({
         : <div className="flex gap-3 overflow-x-auto pb-4 -mx-2 px-2">{columns}</div>}
       <DragOverlay>
         {activeIssue ? (
-          <KanbanCard issue={activeIssue} agents={agents} isOverlay compact={compactCards} />
+          <KanbanCard
+            issue={activeIssue}
+            agents={agents}
+            project={activeIssue.projectId ? projectById?.get(activeIssue.projectId) : undefined}
+            isOverlay
+            compact={compactCards}
+          />
         ) : null}
       </DragOverlay>
     </DndContext>
