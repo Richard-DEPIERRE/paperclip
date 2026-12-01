@@ -443,14 +443,16 @@ process.stdout.write(JSON.stringify({identity, token:process.env.GH_TOKEN ?? nul
     const env = { ...process.env, ...githubBrokerEnvironment({}, { url, token: url ? "run-capability" : "" }), PATH: `${bin}:${process.env.PATH}` };
     const git = async (cwd: string, ...args: string[]) => (await exec(path.join(bin, "git"), args, { cwd, env })).stdout.trim();
     expect(await git(root, "config", "--show-scope", "--get", "safe.bareRepository")).toBe("command\texplicit");
-    const config = await git(root, "config", "--list", "--show-scope");
+    // `git config` is a local command that skips the broker; `git var` asks it.
+    const config = await git(root, "var", "-l");
     if (label === "a broker with its own Git config") {
-      expect(config).toContain("command\turl.https://broker.example.test/.insteadof=broker:");
+      expect(config).toContain("url.https://broker.example.test/.insteadof=broker:");
     } else {
       // A malformed broker count is dropped whole; the launcher's own entries stay.
       expect(config).not.toContain("broker.example.test");
-      expect(config).toContain("command\tuser.useconfigonly=true");
+      expect(config).toContain("user.useconfigonly=true");
     }
+    expect(config).toContain("safe.barerepository=explicit");
     await exec("git", ["init", "--bare", "--quiet", planted]);
     await expect(git(planted, "status")).rejects.toThrow(/cannot use bare repository/);
     expect(await git(root, "--git-dir", planted, "rev-parse", "--is-bare-repository")).toBe("true");
