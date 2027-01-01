@@ -362,7 +362,10 @@ export function CoordinatorTasks({ viewControl }: { viewControl?: ReactNode } = 
         sort={sort} onSortChange={setSort} preloadCompanyId={collection.layout === "list" ? companyId : null}
         getArchiveAction={getArchiveAction} issueLinkState={issueLinkState} collapsedIds={collection.collapsedIds} onCollapsedIdsChange={collection.setCollapsedIds} /> : empty}</div>
       {collection.layout === "board" ? collection.matchingItems.length
-        ? <KanbanBoard showOverflowFades issues={collection.matchingItems.map(item => enrichIssueRow(item.issue))} agents={agents.data} onUpdateIssue={(id, data) => update.mutate({ id, data })} /> : empty : null}
+        ? <KanbanBoard showOverflowFades issues={collection.matchingItems.map(item => enrichIssueRow(item.issue))} agents={agents.data}
+          // No Columns menu here: project badges show unless the board is filtered to one project.
+          projectById={projectById} showProjects={collection.filters.projects.length !== 1}
+          onUpdateIssue={(id, data) => update.mutate({ id, data })} /> : empty : null}
       <TaskListPagination hasMore={needsAttention ? attentionLimit < allAttentionIds.length : tasks.hasNextPage}
         isLoadingMore={isLoadingMore} error={loadMoreError} loadMore={loadMore}
         autoLoad={!deferredQuery && collection.activeFilterCount === 0} />
